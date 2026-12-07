@@ -421,10 +421,21 @@ pub(crate) fn read_config_object(path: &Path, allow_jsonc: bool) -> Result<serde
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(serde_json::json!({})),
         Err(e) => return Err(format!("读取配置 {} 失败: {e}", path.display())),
     };
-    let parsed: serde_json::Value = serde_json::from_str(&raw)
+    parse_config_object(path, &raw, allow_jsonc)
+}
+
+pub(crate) fn parse_config_object(
+    path: &Path,
+    raw: &str,
+    allow_jsonc: bool,
+) -> Result<serde_json::Value, String> {
+    let parsed: serde_json::Value = serde_json::from_str(raw)
         .or_else(|error| {
-            if allow_jsonc { serde_json::from_str(&crate::opencode::sanitize_jsonc(&raw)) }
-            else { Err(error) }
+            if allow_jsonc {
+                serde_json::from_str(&crate::opencode::sanitize_jsonc(raw))
+            } else {
+                Err(error)
+            }
         })
         .map_err(|e| format!("解析配置 {} 失败，未覆盖原文件: {e}", path.display()))?;
     if !parsed.is_object() {

@@ -118,13 +118,20 @@
         <button class="sidebar-item sidebar-settings" data-console-page="settings" type="button">
           <img src="icon-guide.svg" alt=""><span data-i18n="navSettings">设置</span>
         </button>
-        <div class="sidebar-version">VarSwitch <span>v3.2.12</span></div>
+        <div class="sidebar-version">VarSwitch <span>v3.2.13</span></div>
       </aside>
 
       <main class="workspace-main" id="workspaceMain">
         <div class="page-content console-page" id="pageClaudeCode" data-console-page-panel="claude">
           <div class="app">
-            <header class="page-header"><div><h1>Claude Code</h1><p data-i18n="claudePageSubtitle">管理系统环境变量与 Claude 设置同步状态。</p></div><div class="page-header-actions"><button class="btn btn-secondary" id="claudeSyncBtn" type="button">立即同步</button><button class="btn btn-secondary" id="claudePageImportBtn" type="button">导入当前配置</button><button class="btn btn-primary" id="claudePageAddBtn" type="button" data-i18n="claudePageAddBtnText">添加 Claude 配置</button></div></header>
+            <header class="page-header"><div><h1>Claude Code</h1><p data-i18n="claudePageSubtitle">管理系统环境变量与 Claude 设置同步状态。</p></div>
+              <div class="page-header-actions">
+                <button class="btn btn-secondary" id="claudeAccountLoginBtn" type="button">账号登录</button>
+                <button class="btn btn-secondary" id="claudeSyncBtn" type="button">立即同步</button>
+                <button class="btn btn-secondary" id="claudePageImportBtn" type="button">导入当前配置</button>
+                <button class="btn btn-primary" id="claudePageAddBtn" type="button" data-i18n="claudePageAddBtnText">添加 Claude 配置</button>
+              </div>
+            </header>
             <section class="support-section control-panel-section console-hint-section">
               <p class="support-hint" id="supportHint">Open the usage guide, check GitHub Releases for updates, or jump to the repository.</p>
             </section>

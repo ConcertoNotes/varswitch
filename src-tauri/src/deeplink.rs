@@ -869,6 +869,7 @@ pub(crate) fn apply_deep_link_import(
                             let confirmation = overwrite_lease
                                 .as_ref()
                                 .ok_or("缺少有效的覆盖确认，请重新发起导入")?;
+                            let _guard = lock_claude_switch()?;
                             let mut profiles = read_profiles(&handle);
                             let profile = profiles
                                 .profiles
@@ -1669,6 +1670,7 @@ mod deep_link_tests {
             &path,
             &ProfilesData {
                 profiles: vec![profile],
+                ..ProfilesData::default()
             },
         )
         .unwrap();

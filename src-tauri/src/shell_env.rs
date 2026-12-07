@@ -1,10 +1,11 @@
-//! Unix 环境变量持久化。只解释自己生成的赋值，不执行用户的 shell 配置。
+//! Unix 环境变量持久化。直接编辑启动文件，不执行用户的 shell 配置。
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const MARKER: &str = " # VarSwitch-managed";
+const CLAUDE_LOGIN_MARKER: &str = " # VarSwitch-account-login";
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,7 +98,11 @@ fn quote(value: &str, syntax: Syntax) -> String {
 
 // Some(None) 表示显式 unset，不能再回退到应用启动时继承的旧值。
 fn managed_value(line: &str, name: &str, syntax: Syntax) -> Option<Option<String>> {
-    let body = line.trim().strip_suffix(MARKER)?;
+    let line = line.trim();
+    let body = line.strip_suffix(MARKER).or_else(|| {
+        line.strip_suffix(CLAUDE_LOGIN_MARKER)
+            .filter(|body| *body == unset_command(name, syntax))
+    })?;
     if body == format!("unset {name}") || body == format!("set -e {name}") {
         return Some(None);
     }
@@ -129,22 +134,174 @@ fn managed_value(line: &str, name: &str, syntax: Syntax) -> Option<Option<String
     Some(Some(value))
 }
 
+fn unset_command(name: &str, syntax: Syntax) -> String {
+    match syntax {
+        Syntax::Posix => format!("unset {name}"),
+        Syntax::Fish => format!("set -e {name}"),
+    }
+}
+
 fn rewrite(content: &str, name: &str, value: Option<&str>, syntax: Syntax) -> String {
     let mut output = String::new();
+    let account_guard = format!("{}{CLAUDE_LOGIN_MARKER}", unset_command(name, syntax));
+    let mut has_account_guard = false;
     for line in content.lines() {
-        if managed_value(line, name, syntax).is_none() {
+        if line.trim() == account_guard {
+            // A failed API profile switch restores this guard along with its paused exports.
+            has_account_guard = true;
+            output.push_str(line);
+            output.push('\n');
+        } else if managed_value(line, name, syntax).is_none() {
             output.push_str(line);
             output.push('\n');
         }
     }
+    if value.is_none() && has_account_guard {
+        return output;
+    }
     let command = match (syntax, value) {
         (Syntax::Posix, Some(v)) => format!("export {name}={}", quote(v, syntax)),
         (Syntax::Fish, Some(v)) => format!("set -gx {name} {}", quote(v, syntax)),
-        (Syntax::Posix, None) => format!("unset {name}"),
-        (Syntax::Fish, None) => format!("set -e {name}"),
+        (_, None) => unset_command(name, syntax),
     };
     output.push_str(&format!("{command}{MARKER}\n"));
     output
+}
+
+// Match a standalone POSIX assignment without sourcing the startup file. The value
+// may be quoted, but a continuation or a second command stays outside the edit.
+fn export_word<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let rest = line.trim_start().strip_prefix("export")?;
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let word = rest.trim_start().strip_prefix(name)?.strip_prefix('=')?;
+    let mut quoted = None;
+    let mut escaped = false;
+    for (index, ch) in word.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' && quoted != Some('\'') {
+            escaped = true;
+        } else if let Some(quote) = quoted {
+            if ch == quote {
+                quoted = None;
+            }
+        } else if matches!(ch, '\'' | '"') {
+            quoted = Some(ch);
+        } else if ch.is_whitespace() {
+            let trailing = word[index..].trim_start();
+            return (trailing.is_empty() || trailing.starts_with('#')).then_some(&word[..index]);
+        } else if matches!(ch, ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`') {
+            return None;
+        }
+    }
+    (quoted.is_none() && !escaped).then_some(word)
+}
+
+fn is_export(line: &str, name: &str, syntax: Syntax) -> bool {
+    matches!(managed_value(line, name, syntax), Some(Some(_)))
+        || (syntax == Syntax::Posix && export_word(line, name).is_some())
+}
+
+fn paused_export<'a>(line: &'a str, name: &str, syntax: Syntax) -> Option<&'a str> {
+    line.strip_prefix("# ")?
+        .strip_suffix(CLAUDE_LOGIN_MARKER)
+        .filter(|original| is_export(original, name, syntax))
+}
+
+fn rewrite_claude_export(
+    content: &str,
+    name: &str,
+    syntax: Syntax,
+    account_login: bool,
+    resume_manual: bool,
+) -> String {
+    let guard = format!("{}{CLAUDE_LOGIN_MARKER}", unset_command(name, syntax));
+    let has_own_export = content
+        .lines()
+        .any(|line| is_export(line, name, syntax) || paused_export(line, name, syntax).is_some());
+    // A manually paused file has no VarSwitch marker. Use its last matching export.
+    let manual_line = (resume_manual && !has_own_export)
+        .then(|| {
+            content
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| {
+                    line.trim_start()
+                        .strip_prefix('#')
+                        .is_some_and(|body| is_export(body, name, syntax))
+                })
+                .last()
+                .map(|(index, _)| index)
+        })
+        .flatten();
+    let mut output = String::new();
+    for (index, raw) in content.split_inclusive('\n').enumerate() {
+        let line = raw.trim_end_matches(['\r', '\n']);
+        let ending = &raw[line.len()..];
+        if line.trim() == guard {
+            continue;
+        }
+        if account_login {
+            if let Some(original) = paused_export(line, name, syntax) {
+                // Retire exports from before a different API profile was selected.
+                if managed_value(original, name, syntax).is_some() {
+                    continue;
+                }
+                output.push_str("# ");
+                output.push_str(original);
+            } else if is_export(line, name, syntax) {
+                output.push_str("# ");
+                output.push_str(line);
+                output.push_str(CLAUDE_LOGIN_MARKER);
+            } else {
+                output.push_str(line);
+            }
+        } else {
+            let restored = paused_export(line, name, syntax).or_else(|| {
+                (manual_line == Some(index)).then(|| line.trim_start()[1..].trim_start())
+            });
+            output.push_str(restored.unwrap_or(line));
+        }
+        output.push_str(ending);
+    }
+    if account_login {
+        append_line(&mut output, &guard);
+    }
+    output
+}
+
+fn append_line(content: &mut String, line: &str) {
+    let newline = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push_str(newline);
+    }
+    content.push_str(line);
+    content.push_str(newline);
+}
+
+fn literal_export(line: &str, name: &str, syntax: Syntax) -> Option<Option<String>> {
+    if let Some(value) = managed_value(line, name, syntax) {
+        return Some(value);
+    }
+    let word = (syntax == Syntax::Posix)
+        .then(|| export_word(line, name))
+        .flatten()?;
+    if let Some(value) = word.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
+        if !value.contains('\'') {
+            return Some(Some(value.to_string()));
+        }
+    }
+    let value = word
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(word);
+    (!value.contains(['$', '`', '\\', '\'', '"', '~'])).then(|| Some(value.to_string()))
 }
 
 pub(crate) fn get(name: &str) -> Option<String> {
@@ -166,13 +323,9 @@ pub(crate) fn get(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-fn persist(
-    paths: &[(PathBuf, Syntax)],
-    name: &str,
-    value: Option<&str>,
-    publish: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
-    validate(name, value)?;
+type ShellFile = (PathBuf, Syntax, Option<String>);
+
+fn read_targets(paths: &[(PathBuf, Syntax)]) -> Result<Vec<ShellFile>, String> {
     let mut originals = Vec::new();
     for (path, syntax) in paths {
         // 保留用户通过 dotfiles 管理的符号链接，替换真实目标文件。
@@ -189,21 +342,31 @@ fn persist(
         };
         originals.push((path, *syntax, content));
     }
+    Ok(originals)
+}
+
+fn persist_contents(
+    originals: &[ShellFile],
+    updated: Vec<String>,
+    publish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut written = Vec::new();
     let result = (|| {
-        for (path, syntax, content) in &originals {
+        for ((path, _, original), content) in originals.iter().zip(updated) {
+            if original.as_deref().unwrap_or_default() == content {
+                continue;
+            }
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            crate::write_file_atomic(
-                path,
-                &rewrite(content.as_deref().unwrap_or(""), name, value, *syntax),
-            )?;
+            crate::write_file_atomic(path, &content)?;
+            written.push((path, original));
         }
         publish()
     })();
     if let Err(error) = result {
         let mut failures = Vec::new();
-        for (path, _, content) in &originals {
+        for (path, content) in written.into_iter().rev() {
             let restored = match content {
                 Some(text) => crate::write_file_atomic(path, text),
                 None if path.exists() => fs::remove_file(path).map_err(|e| e.to_string()),
@@ -222,41 +385,208 @@ fn persist(
     Ok(())
 }
 
-pub(crate) fn set(name: &str, value: Option<&str>) -> Result<(), String> {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    persist(&current_targets()?, name, value, || {
-        // Finder / Dock 启动的应用不读取 .zshrc；更新用户 launchd 环境供后续 GUI 进程继承。
-        #[cfg(target_os = "macos")]
-        {
-            let mut command = std::process::Command::new("/bin/launchctl");
-            command
-                .arg(if value.is_some() {
-                    "setenv"
-                } else {
-                    "unsetenv"
-                })
-                .arg(name);
-            if let Some(value) = value {
-                command.arg(value);
-            }
-            let output = command
-                .output()
-                .map_err(|e| format!("更新 macOS 用户环境失败: {e}"))?;
-            if !output.status.success() {
-                return Err(format!(
-                    "更新 macOS 用户环境变量 {name} 失败（{}）",
-                    output.status
-                ));
-            }
-        }
-        Ok(())
-    })?;
-    // 只有持久化和 launchd 更新成功后，状态页与子进程才使用新值。
+fn persist(
+    paths: &[(PathBuf, Syntax)],
+    name: &str,
+    value: Option<&str>,
+    publish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    validate(name, value)?;
+    let originals = read_targets(paths)?;
+    let updated = originals
+        .iter()
+        .map(|(_, syntax, original)| {
+            rewrite(
+                original.as_deref().unwrap_or_default(),
+                name,
+                value,
+                *syntax,
+            )
+        })
+        .collect();
+    persist_contents(&originals, updated, publish)
+}
+
+#[cfg(target_os = "macos")]
+fn publish_env(name: &str, value: Option<&str>) -> Result<(), String> {
+    // Finder / Dock 启动的应用不读取 .zshrc；更新用户 launchd 环境供后续 GUI 进程继承。
+    let mut command = std::process::Command::new("/bin/launchctl");
+    command
+        .arg(if value.is_some() {
+            "setenv"
+        } else {
+            "unsetenv"
+        })
+        .arg(name);
+    if let Some(value) = value {
+        command.arg(value);
+    }
+    let output = command
+        .output()
+        .map_err(|e| format!("更新 macOS 用户环境失败: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "更新 macOS 用户环境变量 {name} 失败（{}）",
+            output.status
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn publish_env(_name: &str, _value: Option<&str>) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn published_env(name: &str) -> Result<Option<String>, String> {
+    let output = std::process::Command::new("/bin/launchctl")
+        .args(["getenv", name])
+        .output()
+        .map_err(|e| format!("读取 macOS 用户环境失败: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "读取 macOS 用户环境变量 {name} 失败（{}）",
+            output.status
+        ));
+    }
+    if output.stdout.is_empty() {
+        return Ok(None);
+    }
+    let value =
+        String::from_utf8(output.stdout).map_err(|_| format!("{name} 不是有效的 UTF-8 值"))?;
+    Ok(Some(value.strip_suffix('\n').unwrap_or(&value).to_owned()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn published_env(_name: &str) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+fn set_process_env(name: &str, value: Option<&str>) {
     match value {
         Some(value) => std::env::set_var(name, value),
         None => std::env::remove_var(name),
     }
+}
+
+pub(crate) fn set(name: &str, value: Option<&str>) -> Result<(), String> {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    persist(&current_targets()?, name, value, || {
+        publish_env(name, value)
+    })?;
+    set_process_env(name, value);
     Ok(())
+}
+
+pub(crate) fn switch_claude_exports(
+    values: &[(&str, Option<&str>)],
+    account_login: bool,
+    resume_manual: bool,
+    commit: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let originals = read_targets(&current_targets()?)?;
+    let mut updated: Vec<String> = originals
+        .iter()
+        .map(|(_, _, content)| content.clone().unwrap_or_default())
+        .collect();
+    let mut changes = Vec::new();
+    for &(name, fallback) in values {
+        validate(name, if account_login { None } else { fallback })?;
+        let previous = published_env(name)?;
+        for ((_, syntax, _), content) in originals.iter().zip(&mut updated) {
+            *content = rewrite_claude_export(
+                content,
+                name,
+                *syntax,
+                account_login,
+                resume_manual && fallback.is_some(),
+            );
+        }
+        let next = if account_login {
+            if let Some(value) = previous
+                .as_deref()
+                .map(str::to_owned)
+                .or_else(|| std::env::var(name).ok())
+            {
+                let paused = originals
+                    .iter()
+                    .zip(&updated)
+                    .any(|((_, syntax, _), content)| {
+                        content
+                            .lines()
+                            .any(|line| paused_export(line, name, *syntax).is_some())
+                    });
+                if !paused {
+                    validate(name, Some(&value))?;
+                    if let Some(((_, syntax, _), content)) =
+                        originals.last().zip(updated.last_mut())
+                    {
+                        let export = rewrite("", name, Some(&value), *syntax);
+                        append_line(
+                            content,
+                            &format!("# {}{CLAUDE_LOGIN_MARKER}", export.trim_end()),
+                        );
+                    }
+                }
+            }
+            None
+        } else {
+            let has_export = originals
+                .iter()
+                .zip(&updated)
+                .any(|((_, syntax, _), content)| {
+                    content.lines().any(|line| is_export(line, name, *syntax))
+                });
+            if let Some(value) = fallback.filter(|_| !has_export) {
+                for ((_, syntax, _), content) in originals.iter().zip(&mut updated) {
+                    *content = rewrite(content, name, Some(value), *syntax);
+                }
+            }
+            originals
+                .iter()
+                .zip(&updated)
+                .rev()
+                .find_map(|((_, syntax, _), content)| {
+                    content
+                        .lines()
+                        .rev()
+                        .find_map(|line| literal_export(line, name, *syntax))
+                })
+                .unwrap_or_else(|| fallback.map(str::to_owned))
+        };
+        changes.push((name, previous, next));
+    }
+    persist_contents(&originals, updated, || {
+        let mut published = 0;
+        let result = (|| {
+            for (name, _, value) in &changes {
+                publish_env(name, value.as_deref())?;
+                published += 1;
+            }
+            commit()
+        })();
+        if let Err(error) = result {
+            let failures: Vec<_> = changes[..published]
+                .iter()
+                .rev()
+                .filter_map(|(name, previous, _)| publish_env(name, previous.as_deref()).err())
+                .collect();
+            return if failures.is_empty() {
+                Err(error)
+            } else {
+                Err(format!(
+                    "{error}；恢复用户环境失败: {}",
+                    failures.join("; ")
+                ))
+            };
+        }
+        for (name, _, next) in &changes {
+            set_process_env(name, next.as_deref());
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -331,6 +661,57 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(output.stdout, b"unset");
+    }
+
+    #[test]
+    fn claude_login_disables_real_zsh_exports_and_restores_the_same_lines() {
+        let original = concat!(
+            "# export ANTHROPIC_AUTH_TOKEN='example'\n",
+            "export KEEP=ok\n",
+            "export ANTHROPIC_AUTH_TOKEN=\"test-token\" # gateway\n",
+            "export ANTHROPIC_BASE_URL='https://gateway.example' # VarSwitch-managed\n",
+        );
+        let names = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"];
+        let mut paused = original.to_string();
+        for name in names {
+            paused = rewrite_claude_export(&paused, name, Syntax::Posix, true, false);
+            assert!(paused.contains(&format!("# export {name}=")));
+        }
+        let run_zsh = |content: &str| {
+            let script = format!("{content}printf '%s|%s|%s' \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" \"${{ANTHROPIC_BASE_URL-unset}}\" \"$KEEP\"");
+            let output = Command::new("/bin/zsh")
+                .args(["-f", "-c", &script])
+                .env("ANTHROPIC_AUTH_TOKEN", "inherited")
+                .env("ANTHROPIC_BASE_URL", "https://stale.example")
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap()
+        };
+        if Path::new("/bin/zsh").exists() {
+            assert_eq!(run_zsh(&paused), "unset|unset|ok");
+        }
+
+        // Simulate selecting an API profile and rolling back after a later write failed.
+        let new_api = rewrite(&paused, names[0], Some("new-api"), Syntax::Posix);
+        paused = rewrite(&new_api, names[0], None, Syntax::Posix);
+        for name in names {
+            paused = rewrite_claude_export(&paused, name, Syntax::Posix, false, false);
+        }
+        assert_eq!(paused, original);
+        if Path::new("/bin/zsh").exists() {
+            assert_eq!(run_zsh(&paused), "test-token|https://gateway.example|ok");
+        }
+    }
+
+    #[test]
+    fn claude_login_restores_a_manually_commented_export_by_name() {
+        let original = "# export KEY='example'\r\nexport KEEP='ok'\r\n#export KEY='active'\r\n";
+        let restored = rewrite_claude_export(original, "KEY", Syntax::Posix, false, true);
+        assert_eq!(
+            restored,
+            "# export KEY='example'\r\nexport KEEP='ok'\r\nexport KEY='active'\r\n"
+        );
     }
 
     #[test]

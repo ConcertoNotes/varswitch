@@ -10,7 +10,7 @@ pub(crate) const TRAY_ICON_ID: &str = "main";
 /// 汇总某个应用的全部配置，统一成 (id, 名称, 是否激活) 供托盘菜单使用
 pub(crate) fn tray_profile_entries(app: &tauri::AppHandle, kind: &str) -> Vec<(String, String, bool)> {
     match kind {
-        "claude" => read_profiles(app)
+        "claude" => get_profiles(app.clone())
             .profiles
             .iter()
             .map(|p| (p.id.clone(), p.name.clone(), p.is_active))
@@ -110,7 +110,7 @@ pub(crate) fn handle_tray_switch(app: &tauri::AppHandle, kind: String, profile_i
             "claude" => {
                 let state_handle = app.clone();
                 let state = state_handle.state::<AppState>();
-                switch_profile_blocking(app.clone(), state, profile_id.clone()).and_then(|result| {
+                switch_profile_blocking(app.clone(), state, profile_id.clone(), false).and_then(|result| {
                     if !result.success {
                         return Err(result.errors.join("; "));
                     }

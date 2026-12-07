@@ -442,6 +442,10 @@ const I18N = {
     progressCancelling: "Cancelling...",
     statusSystemEnv: "System Environment",
     statusClaude: "Claude Settings",
+    claudeAccountLogin: "Account login",
+    claudeRestoreApi: "Switch back to API",
+    claudeAccountLoginReady: "Open a new terminal and start Claude Code. Use /login if prompted to sign in.",
+    claudeApiRestored: "API mode restored. Open a new terminal to use Claude Code.",
     codexPageTab: "Codex",
     codexStatusTitle: "Codex Status",
     codexProfilesTitle: "Codex Config List",
@@ -1191,6 +1195,10 @@ const I18N = {
     progressCancelling: "正在取消...",
     statusSystemEnv: "系统环境变量",
     statusClaude: "Claude 设置",
+    claudeAccountLogin: "账号登录",
+    claudeRestoreApi: "切回 API",
+    claudeAccountLoginReady: "请新开终端启动 Claude Code，需要登录时输入 /login。",
+    claudeApiRestored: "已切回 API，请新开终端启动 Claude Code。",
     codexPageTab: "Codex",
     codexStatusTitle: "Codex 状态",
     codexProfilesTitle: "Codex 配置列表",
@@ -3113,7 +3121,11 @@ function applyLanguage() {
   setText("appSubtitle", t("appSubtitle"));
   const supportTitle = $("supportSectionTitle");
   if (supportTitle) supportTitle.textContent = t("supportSectionTitle");
-  updateClaudeStatusTitle();
+  if (lastClaudeStatus) renderClaudeStatus(lastClaudeStatus);
+  else {
+    updateClaudeStatusTitle();
+    updateClaudeLoginButton();
+  }
   setText("statusHint", t("statusHint"));
   setText("profilesSectionTitle", currentLang === "zh" ? "Claude 配置列表" : "Claude Config List");
   setText("profileNameLabel", t("nameLabel"));
@@ -4679,23 +4691,42 @@ function updateSwitchProgress(payload) {
 }
 
 function updateClaudeStatusTitle() {
-  const active = profiles.find((profile) => profile.isActive);
+  const active = !lastClaudeStatus?.accountLogin && profiles.find((profile) => profile.isActive);
   const activeContext = active
     ? (currentLang === "zh" ? ` (当前: ${active.name})` : ` (Current: ${active.name})`)
     : "";
   setText("statusSectionTitle", `${t("statusTitle")}${activeContext}`);
 }
 
+function updateClaudeLoginButton() {
+  const button = $("claudeAccountLoginBtn");
+  if (button && !button.disabled) {
+    button.textContent = t(lastClaudeStatus?.accountLogin ? "claudeRestoreApi" : "claudeAccountLogin");
+  }
+}
+
 function renderClaudeStatus(status) {
+  updateClaudeLoginButton();
   const grid = $("statusGrid");
   if (!grid) return;
+
+  updateClaudeStatusTitle();
+  if (status?.accountLogin) {
+    grid.innerHTML = `
+      <div class="status-card">
+        <div class="status-card-title">
+          <span class="status-card-title-text">${productIcon("anthropic")}Claude Code · ${esc(t("claudeAccountLogin"))}</span>
+        </div>
+        <p>${esc(t("claudeAccountLoginReady"))}</p>
+      </div>`;
+    return;
+  }
 
   const item = status?.claude || {};
   const model = status?.claudeModel || "--";
   const apiKeyLabel = "Claude API Key";
   const baseUrlLabel = "Claude Base URL";
   const modelLabel = currentLang === "zh" ? "Claude 模型" : "Claude Model";
-  updateClaudeStatusTitle();
   const COPY_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
 
   grid.innerHTML = `
@@ -4736,8 +4767,10 @@ async function loadStatus() {
       invoke("get_detected_editors"),
     ]);
     detectedEditors = editors || {};
+    const loginModeChanged = lastClaudeStatus?.accountLogin !== status?.accountLogin;
     lastClaudeStatus = status;
     renderClaudeStatus(status);
+    if (loginModeChanged) updateProxyHealthPanel();
     renderNavigationStatus();
   } catch (error) {
     console.error("loadStatus failed:", error);
@@ -5276,7 +5309,7 @@ let proxyHealthBusy = false;
 // 激活配置的请求经代理时才有健康数据：openai_chat 必经代理，
 // anthropic 则取决于是否勾选了接管
 function shouldShowProxyHealthPanel() {
-  return profiles.some((p) => p.isActive && (p.apiFormat === "openai_chat" || p.proxyTakeover));
+  return !lastClaudeStatus?.accountLogin && profiles.some((p) => p.isActive && (p.apiFormat === "openai_chat" || p.proxyTakeover));
 }
 
 function updateProxyHealthPanel() {
@@ -5400,10 +5433,15 @@ async function handleProxyHealthReset() {
   }
 }
 
-function handleSyncNow() {
+async function handleSyncNow() {
+  if (isSwitchingProfile) return;
+  if (lastClaudeStatus?.accountLogin) {
+    await Promise.all([loadProfiles(), loadStatus()]);
+    return;
+  }
   const activeProfile = profiles.find((p) => p.isActive);
   if (activeProfile) {
-    handleSwitch(activeProfile.id);
+    await handleSwitch(activeProfile.id, true);
   } else {
     // A9: 无活动配置时给用户明确提示，而非静默无反应
     showToast(currentLang === "zh" ? "没有活动配置，请先切换到一个配置" : "No active config. Please switch to one first.", "warning");
@@ -5977,7 +6015,7 @@ async function handleSubmit(event) {
     } else if (isNewProfile) {
       switchConsolePage("claude");
     } else if (
-      previousProfile?.isActive &&
+      previousProfile?.isActive && !lastClaudeStatus?.accountLogin &&
       runtimeProfileFieldsChanged(previousProfile, {
         apiKey,
         baseUrl,
@@ -5990,7 +6028,7 @@ async function handleSubmit(event) {
       })
     ) {
       // 改的是正在生效的配置：重新走一遍切换，把新值写进环境变量与本地代理
-      await handleSwitch(savingId);
+      await handleSwitch(savingId, true);
     }
   } catch (error) {
     showToast(String(error), "error");
@@ -6000,7 +6038,26 @@ async function handleSubmit(event) {
   }
 }
 
-async function handleSwitch(id) {
+async function handleClaudeLoginMode() {
+  if (isSwitchingProfile) return;
+  const button = $("claudeAccountLoginBtn");
+  const accountLogin = !lastClaudeStatus?.accountLogin;
+  isSwitchingProfile = true;
+  setButtonBusy(button, true);
+  try {
+    await invoke("set_claude_account_login", { accountLogin });
+    showToast(t(accountLogin ? "claudeAccountLoginReady" : "claudeApiRestored"), "success");
+  } catch (error) {
+    showToast(String(error), "error");
+  } finally {
+    await Promise.all([loadProfiles(), loadStatus()]);
+    setButtonBusy(button, false);
+    updateClaudeLoginButton();
+    isSwitchingProfile = false;
+  }
+}
+
+async function handleSwitch(id, syncOnly = false) {
   if (isSwitchingProfile) return;
   const profile = profiles.find((item) => item.id === id);
   if (!profile) return;
@@ -6013,7 +6070,7 @@ async function handleSwitch(id) {
     progressUnlisten = await listen("switch-progress", (event) => {
       updateSwitchProgress(event.payload);
     });
-    const result = await invoke("switch_profile", { id });
+    const result = await invoke("switch_profile", { id, syncOnly });
 
     if (result.success) {
       completeSwitchOverlay();
@@ -10594,7 +10651,7 @@ function renderNavigationStatus() {
   const codexLoaded = lastCodexStatus != null || codexProfiles.length > 0;
   const grokLoaded = lastGrokStatus != null || grokProfiles.length > 0;
   const geminiLoaded = lastGeminiStatus != null || geminiProfiles.length > 0;
-  const claudeOk = !!(lastClaudeStatus?.envVars || lastClaudeStatus?.claude || activeClaude);
+  const claudeOk = !!(lastClaudeStatus?.accountLogin || lastClaudeStatus?.envVars || lastClaudeStatus?.claude || activeClaude);
   const codexOk = !!(lastCodexStatus?.accountLogin || lastCodexStatus?.apiKey || activeCodex);
   const grokOk = !!(lastGrokStatus?.apiKey || activeGrok);
   const geminiOk = !!(lastGeminiStatus?.apiKey || activeGemini);
@@ -10722,6 +10779,7 @@ function bindConsoleUiOnce() {
     setText("universalProviderApiKeyToggle", showing ? t("hideKey") : t("showKey"));
   });
   $("claudePageAddBtn")?.addEventListener("click", () => openModal(null));
+  $("claudeAccountLoginBtn")?.addEventListener("click", handleClaudeLoginMode);
   $("claudePageImportBtn")?.addEventListener("click", handleImport);
   $("claudeSyncBtn")?.addEventListener("click", handleSyncNow);
   $("profileApiFormat")?.addEventListener("change", updateProxyFailoverGroupVisibility);

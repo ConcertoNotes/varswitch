@@ -796,6 +796,7 @@ pub(crate) fn export_profiles(app: tauri::AppHandle, dest: String) -> Result<(),
 
 #[tauri::command]
 pub(crate) fn import_profiles(app: tauri::AppHandle, src: String) -> Result<usize, String> {
+    let _guard = lock_claude_switch()?;
     let src_path = PathBuf::from(&src);
     if !src_path.exists() {
         return Err("文件不存在".into());
@@ -822,6 +823,9 @@ pub(crate) fn import_profiles(app: tauri::AppHandle, src: String) -> Result<usiz
             }
             if p.created_at.is_empty() {
                 p.created_at = chrono_now();
+            }
+            if data.paused_api.is_some() {
+                p.is_active = false;
             }
             data.profiles.push(p);
             added += 1;

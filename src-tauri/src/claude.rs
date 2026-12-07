@@ -6,6 +6,14 @@ pub(crate) const AUTH_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
 pub(crate) const AUTH_KEY_ENV: &str = "ANTHROPIC_AUTH_KEY";
 pub(crate) const LEGACY_AUTH_ENV: &str = "ANTHROPIC_API_KEY";
 pub(crate) const BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
+const GATEWAY_ENV_VARS: [&str; 4] = [AUTH_TOKEN_ENV, BASE_URL_ENV, AUTH_KEY_ENV, LEGACY_AUTH_ENV];
+static SWITCH_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) fn lock_claude_switch() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    SWITCH_LOCK
+        .try_lock()
+        .map_err(|_| "正在切换 Claude 配置，请稍后重试".into())
+}
 /// Claude Code 角色模型映射（sonnet/opus/haiku 各自使用的实际模型）
 pub(crate) const SONNET_MODEL_ENV: &str = "ANTHROPIC_DEFAULT_SONNET_MODEL";
 pub(crate) const OPUS_MODEL_ENV: &str = "ANTHROPIC_DEFAULT_OPUS_MODEL";
@@ -82,6 +90,21 @@ fn profile_as_proxy_target(profile: &Profile) -> claude_proxy::ProxyTarget {
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub(crate) struct ProfilesData {
     pub(crate) profiles: Vec<Profile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) paused_api: Option<PausedApi>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PausedApi {
+    profile_id: Option<String>,
+}
+
+impl ProfilesData {
+    pub(crate) fn uses_account_login(&self) -> bool {
+        self.paused_api.is_some()
+            || read_json(&claude_settings_path()).is_ok_and(|value| gateway_keys_are_paused(&value))
+    }
 }
 
 #[derive(Serialize)]
@@ -112,6 +135,7 @@ pub(crate) struct StatusResult {
     pub(crate) editors: HashMap<String, LocationStatus>,
     pub(crate) claude: Option<LocationStatus>,
     pub(crate) claude_model: String,
+    pub(crate) account_login: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -204,7 +228,7 @@ pub(crate) fn write_profiles(app: &tauri::AppHandle, data: &ProfilesData) -> Res
 /// 池内容与当前一致时跳过下发，避免 set_failover_targets 无谓重置熔断统计。
 pub(crate) fn sync_claude_proxy_failover_pool(data: &ProfilesData) {
     let pool: Vec<claude_proxy::ProxyTarget> = match data.profiles.iter().find(|p| p.is_active) {
-        Some(active) if profile_uses_proxy(active) => data
+        Some(active) if profile_uses_proxy(active) && !data.uses_account_login() => data
             .profiles
             .iter()
             .filter(|p| {
@@ -310,6 +334,9 @@ pub(crate) fn apply_auth_to_env_array(
         },
     );
     remove_env_array_key(arr, LEGACY_AUTH_ENV);
+    for name in GATEWAY_ENV_VARS {
+        remove_env_array_key(arr, &format!("OFF_{name}"));
+    }
     auth_name
 }
 
@@ -345,6 +372,9 @@ pub(crate) fn apply_auth_to_env_object(
         AUTH_TOKEN_ENV
     });
     env.remove(LEGACY_AUTH_ENV);
+    for name in GATEWAY_ENV_VARS {
+        env.remove(&format!("OFF_{name}"));
+    }
     auth_name
 }
 
@@ -456,7 +486,13 @@ pub(crate) fn emit_switch_progress(app: &tauri::AppHandle, step: u32, label: &st
 
 #[tauri::command]
 pub(crate) fn get_profiles(app: tauri::AppHandle) -> ProfilesData {
-    read_profiles(&app)
+    let mut data = read_profiles(&app);
+    if data.uses_account_login() {
+        for profile in &mut data.profiles {
+            profile.is_active = false;
+        }
+    }
+    data
 }
 
 /// 主线程会 join 所有测速线程，最坏等到最慢的那个超时（可达 30 秒），
@@ -642,6 +678,7 @@ pub(crate) fn add_profile(
     proxy_failover: Option<bool>,
     proxy_takeover: Option<bool>,
 ) -> Result<Profile, String> {
+    let _guard = lock_claude_switch()?;
     if name.trim().is_empty() || api_key.trim().is_empty() {
         return Err("配置名称和 API Key 都必须填写".into());
     }
@@ -689,6 +726,7 @@ pub(crate) fn update_profile(
     proxy_failover: Option<bool>,
     proxy_takeover: Option<bool>,
 ) -> Result<Profile, String> {
+    let _guard = lock_claude_switch()?;
     let mut data = read_profiles(&app);
     let p = data
         .profiles
@@ -717,6 +755,7 @@ pub(crate) fn update_profile(
 
 #[tauri::command]
 pub(crate) fn delete_profile(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let _guard = lock_claude_switch()?;
     let mut data = read_profiles(&app);
     data.profiles.retain(|x| x.id != id);
     write_profiles(&app, &data)
@@ -747,6 +786,7 @@ pub(crate) fn reorder_by_ids<T>(items: Vec<T>, ids: &[String], id_of: impl Fn(&T
 
 #[tauri::command]
 pub(crate) fn reorder_profiles(app: tauri::AppHandle, ids: Vec<String>) -> Result<ProfilesData, String> {
+    let _guard = lock_claude_switch()?;
     let mut data = read_profiles(&app);
     data.profiles = reorder_by_ids(std::mem::take(&mut data.profiles), &ids, |p| &p.id);
     write_profiles(&app, &data)?;
@@ -814,6 +854,11 @@ pub(crate) fn snapshot_config(app: tauri::AppHandle) -> Result<ConfigSnapshot, S
 
 #[tauri::command]
 pub(crate) fn restore_config(app: tauri::AppHandle, snapshot: ConfigSnapshot) -> Result<(), String> {
+    let _guard = lock_claude_switch()?;
+    restore_config_inner(app, snapshot)
+}
+
+fn restore_config_inner(app: tauri::AppHandle, snapshot: ConfigSnapshot) -> Result<(), String> {
     let settings = read_app_settings(&app);
     let mut errors = Vec::new();
     for (name, value) in [
@@ -850,7 +895,11 @@ pub(crate) fn restore_config(app: tauri::AppHandle, snapshot: ConfigSnapshot) ->
 
     // 取消后同时恢复旧上游，否则文件虽恢复，仍在运行的本地代理却已切到新供应商。
     let data = read_profiles(&app);
-    if let Some(active) = data.profiles.iter().find(|p| p.is_active && profile_uses_proxy(p)) {
+    if let Some(active) = data
+        .profiles
+        .iter()
+        .find(|p| p.is_active && profile_uses_proxy(p) && !data.uses_account_login())
+    {
         let target = profile_as_proxy_target(active);
         claude_proxy::set_upstream_with_mode(Some(target.upstream), target.mode);
     } else {
@@ -1032,6 +1081,10 @@ pub(crate) fn restore_config_backup(app: tauri::AppHandle, name: String) -> Resu
     if name.contains('/') || name.contains('\\') || name.contains("..") {
         return Err("非法的备份名".into());
     }
+    let _guard = name
+        .starts_with("profiles-")
+        .then(lock_claude_switch)
+        .transpose()?;
     let src = backups_dir(&app).join(&name);
     if !src.exists() {
         return Err("备份文件不存在".into());
@@ -1049,7 +1102,17 @@ pub(crate) fn restore_config_backup(app: tauri::AppHandle, name: String) -> Resu
     };
     // 恢复前先备份当前，留一条后悔路
     auto_backup_configs(&app);
-    let content = fs::read_to_string(&src).map_err(|e| format!("读取备份失败: {e}"))?;
+    let mut content = fs::read_to_string(&src).map_err(|e| format!("读取备份失败: {e}"))?;
+    if name.starts_with("profiles-") {
+        let mut backup: ProfilesData = serde_json::from_str(&content)
+            .map_err(|e| format!("读取 Claude 配置备份失败: {e}"))?;
+        let current_mode = read_profiles(&app).paused_api;
+        if current_mode.is_some() || backup.paused_api.is_some() {
+            // Profiles backups do not change the login mode in the runtime files.
+            backup.paused_api = current_mode;
+            content = serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())?;
+        }
+    }
     write_file_atomic(&dst, &content).map_err(|e| format!("恢复失败: {e}"))?;
     log_info!("[backup] 已从备份恢复配置: {name}");
     // 恢复绕过了 write_*_profiles，手动刷新托盘快速切换菜单
@@ -1064,25 +1127,308 @@ pub(crate) fn open_backups_folder(app: tauri::AppHandle) -> Result<(), String> {
     open_folder(dir.to_string_lossy().to_string())
 }
 
+fn gateway_keys_are_paused(settings: &serde_json::Value) -> bool {
+    let Some(env) = settings.get("env").and_then(|value| value.as_object()) else {
+        return false;
+    };
+    !GATEWAY_ENV_VARS.iter().any(|name| env.contains_key(*name))
+        && GATEWAY_ENV_VARS
+            .iter()
+            .any(|name| env.contains_key(&format!("OFF_{name}")))
+}
+
+fn change_gateway_settings(settings: &mut serde_json::Value, editor: bool, account_login: bool) {
+    for name in GATEWAY_ENV_VARS {
+        let paused = format!("OFF_{name}");
+        let (from, to) = if account_login {
+            (name, paused.as_str())
+        } else {
+            (paused.as_str(), name)
+        };
+        if editor {
+            let Some(env) = settings
+                .get_mut("claudeCode.environmentVariables")
+                .and_then(|value| value.as_array_mut())
+            else {
+                return;
+            };
+            if let Some(value) = get_env_array_value(env, from) {
+                if account_login || !has_env_array_key(env, to) {
+                    upsert_env_array(env, to, &value);
+                }
+                remove_env_array_key(env, from);
+            }
+        } else {
+            let Some(env) = settings
+                .get_mut("env")
+                .and_then(|value| value.as_object_mut())
+            else {
+                return;
+            };
+            if let Some(value) = env.remove(from) {
+                if account_login {
+                    env.insert(to.into(), value);
+                } else {
+                    env.entry(to).or_insert(value);
+                }
+            }
+        }
+    }
+}
+
+struct GatewaySettingsEdit {
+    path: PathBuf,
+    original: String,
+    updated: String,
+}
+
+fn prepare_gateway_edit(
+    path: PathBuf,
+    editor: bool,
+    account_login: bool,
+) -> Result<Option<GatewaySettingsEdit>, String> {
+    let path = if path.is_symlink() {
+        path.canonicalize().map_err(|e| e.to_string())?
+    } else {
+        path
+    };
+    let original = match fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("读取配置 {} 失败: {e}", path.display())),
+    };
+    let before = parse_config_object(&path, &original, editor)?;
+    let mut after = before.clone();
+    change_gateway_settings(&mut after, editor, account_login);
+    if after == before {
+        return Ok(None);
+    }
+    let updated = serde_json::to_string_pretty(&after).map_err(|e| e.to_string())?;
+    Ok(Some(GatewaySettingsEdit {
+        path,
+        original,
+        updated,
+    }))
+}
+
+fn write_gateway_settings(
+    edits: &[GatewaySettingsEdit],
+    commit: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut written = Vec::new();
+    let result = (|| {
+        for edit in edits {
+            write_file_atomic(&edit.path, &edit.updated)
+                .map_err(|e| format!("写入配置 {} 失败: {e}", edit.path.display()))?;
+            written.push(edit);
+        }
+        commit()
+    })();
+    if let Err(error) = result {
+        let failures: Vec<_> = written
+            .into_iter()
+            .rev()
+            .filter_map(|edit| write_file_atomic(&edit.path, &edit.original).err())
+            .collect();
+        return if failures.is_empty() {
+            Err(error)
+        } else {
+            Err(format!(
+                "{error}；恢复 Claude 设置失败: {}",
+                failures.join("; ")
+            ))
+        };
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn switch_gateway_registry(
+    values: &[(&str, Option<&str>)],
+    account_login: bool,
+    commit: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let original: Vec<_> = values
+        .iter()
+        .flat_map(|(name, _)| [name.to_string(), format!("OFF_{name}")])
+        .map(|name| {
+            let value = reg_get_env_opt(&name);
+            (name, value)
+        })
+        .collect();
+    let result = (|| {
+        for (name, fallback) in values {
+            let paused = format!("OFF_{name}");
+            if account_login {
+                restore_system_env_var(&paused, &reg_get_env_opt(name))?;
+                reg_delete_env(name)?;
+            } else {
+                let value = reg_get_env_opt(name)
+                    .or_else(|| reg_get_env_opt(&paused))
+                    .or_else(|| fallback.map(str::to_owned));
+                restore_system_env_var(name, &value)?;
+                reg_delete_env(&paused)?;
+            }
+        }
+        commit()
+    })();
+    if let Err(error) = result {
+        let failures: Vec<_> = original
+            .iter()
+            .filter_map(|(name, value)| restore_system_env_var(name, value).err())
+            .collect();
+        return if failures.is_empty() {
+            Err(error)
+        } else {
+            Err(format!(
+                "{error}；恢复用户环境失败: {}",
+                failures.join("; ")
+            ))
+        };
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub(crate) async fn switch_profile(app: tauri::AppHandle, id: String) -> Result<SwitchResult, String> {
+pub(crate) async fn set_claude_account_login(
+    app: tauri::AppHandle,
+    account_login: bool,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        set_claude_account_login_blocking(&app, account_login)
+    })
+    .await
+    .map_err(|e| format!("切换 Claude 登录方式失败: {e}"))?
+}
+
+fn set_claude_account_login_blocking(
+    app: &tauri::AppHandle,
+    account_login: bool,
+) -> Result<(), String> {
+    let _guard = lock_claude_switch()?;
+    let mut data = read_profiles(app);
+    let claude_path = claude_settings_path();
+    let claude_settings = read_config_object(&claude_path, false)?;
+    let paused_by_varswitch = data.paused_api.is_some();
+    let paused_in_settings = gateway_keys_are_paused(&claude_settings);
+    if (account_login && paused_by_varswitch)
+        || (!account_login && !paused_by_varswitch && !paused_in_settings)
+    {
+        return Ok(());
+    }
+
+    if account_login {
+        data.paused_api = Some(PausedApi {
+            profile_id: data
+                .profiles
+                .iter()
+                .find(|profile| profile.is_active)
+                .map(|profile| profile.id.clone()),
+        });
+        for profile in &mut data.profiles {
+            profile.is_active = false;
+        }
+    } else if let Some(paused) = data.paused_api.take() {
+        for profile in &mut data.profiles {
+            profile.is_active = paused.profile_id.as_deref() == Some(profile.id.as_str());
+        }
+    }
+
+    let mut edits = Vec::new();
+    edits.extend(prepare_gateway_edit(claude_path, false, account_login)?);
+    let app_settings = read_app_settings(app);
+    for editor in detect_installed_editors(&app_settings) {
+        let path = resolved_editor_settings_path(editor, &app_settings);
+        edits.extend(prepare_gateway_edit(path, true, account_login)?);
+    }
+
+    let proxy = data
+        .profiles
+        .iter()
+        .find(|profile| profile.is_active && profile_uses_proxy(profile));
+    if let Some(profile) = proxy {
+        ensure_secret_usable(&profile.api_key, &format!("配置「{}」", profile.name))?;
+        claude_proxy::ensure_server()?;
+    }
+
+    let env = claude_settings
+        .get("env")
+        .and_then(|value| value.as_object());
+    let values = GATEWAY_ENV_VARS.map(|name| {
+        let fallback = env
+            .and_then(|env| env.get(name).or_else(|| env.get(&format!("OFF_{name}"))))
+            .and_then(|value| value.as_str());
+        (name, fallback)
+    });
+    if !account_login && paused_by_varswitch && proxy.is_none() {
+        let local_url = claude_proxy::local_base_url();
+        if values
+            .iter()
+            .any(|&(name, value)| name == BASE_URL_ENV && value == Some(local_url.as_str()))
+        {
+            return Err("暂停的配置使用本地代理，请选择一个 API 配置来恢复连接".into());
+        }
+    }
+    let commit = || {
+        write_gateway_settings(&edits, || {
+            write_profiles_to_path(&profiles_path(app), &data)
+        })
+    };
+    #[cfg(not(target_os = "windows"))]
+    crate::shell_env::switch_claude_exports(
+        &values,
+        account_login,
+        !paused_by_varswitch && paused_in_settings,
+        commit,
+    )?;
+    #[cfg(target_os = "windows")]
+    switch_gateway_registry(&values, account_login, commit)?;
+
+    if let Some(profile) = proxy {
+        let target = profile_as_proxy_target(profile);
+        claude_proxy::set_upstream_with_mode(Some(target.upstream), target.mode);
+    } else {
+        claude_proxy::set_upstream(None);
+    }
+    broadcast_env_change();
+    sync_claude_proxy_failover_pool(&data);
+    refresh_tray_menu(app);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn switch_profile(
+    app: tauri::AppHandle,
+    id: String,
+    sync_only: Option<bool>,
+) -> Result<SwitchResult, String> {
     // Shell / launchctl 与文件写入在后台执行，macOS 主线程仍可处理取消和窗口事件。
     tauri::async_runtime::spawn_blocking(move || {
         let state_handle = app.clone();
-        switch_profile_blocking(app, state_handle.state::<AppState>(), id)
-    }).await.map_err(|e| format!("切换任务失败: {e}"))?
+        switch_profile_blocking(
+            app,
+            state_handle.state::<AppState>(),
+            id,
+            sync_only.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| format!("切换任务失败: {e}"))?
 }
 
 pub(crate) fn switch_profile_blocking(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     id: String,
+    sync_only: bool,
 ) -> Result<SwitchResult, String> {
-    static SWITCH_LOCK: Mutex<()> = Mutex::new(());
-    let _guard = SWITCH_LOCK.try_lock().map_err(|_| "正在切换 Claude 配置，请稍后重试")?;
+    let _guard = lock_claude_switch()?;
+    if sync_only && read_profiles(&app).uses_account_login() {
+        return Err("Claude Code 当前使用账号登录，请先切回 API".into());
+    }
     let snapshot = snapshot_config(app.clone())?;
     let result = switch_profile_inner(app.clone(), state, id);
-    finish_claude_switch(result, || restore_config(app, snapshot))
+    finish_claude_switch(result, || restore_config_inner(app, snapshot))
 }
 
 fn finish_claude_switch(
@@ -1278,6 +1624,7 @@ fn switch_profile_inner(
         for p in data.profiles.iter_mut() {
             p.is_active = p.id == profile.id;
         }
+        data.paused_api = None;
         write_profiles(&app, &data)?;
     }
 
@@ -1342,6 +1689,10 @@ pub(crate) fn get_status(app: tauri::AppHandle) -> StatusResult {
     }
 
     let claude_settings = read_json(&claude_settings_path()).ok();
+    let account_login = read_profiles(&app).paused_api.is_some()
+        || claude_settings
+            .as_ref()
+            .is_some_and(gateway_keys_are_paused);
     let claude_model = claude_settings
         .as_ref()
         .map(claude_model_from_settings)
@@ -1367,12 +1718,18 @@ pub(crate) fn get_status(app: tauri::AppHandle) -> StatusResult {
         editors,
         claude,
         claude_model,
+        account_login,
     }
 }
 
 
 #[tauri::command]
 pub(crate) fn import_current(app: tauri::AppHandle, name: String) -> Result<Profile, String> {
+    let _guard = lock_claude_switch()?;
+    let mut data = read_profiles(&app);
+    if data.uses_account_login() {
+        return Err("Claude Code 当前使用账号登录，请切回 API 后再导入".into());
+    }
     let settings = read_app_settings(&app);
     let mut api_key = String::new();
     let mut base_url = String::new();
@@ -1427,7 +1784,6 @@ pub(crate) fn import_current(app: tauri::AppHandle, name: String) -> Result<Prof
         return Err("未检测到当前配置".into());
     }
 
-    let mut data = read_profiles(&app);
     if data
         .profiles
         .iter()
@@ -1468,6 +1824,85 @@ pub(crate) fn import_current(app: tauri::AppHandle, name: String) -> Result<Prof
 #[cfg(test)]
 mod switch_tests {
     use super::*;
+
+    #[test]
+    fn account_login_renames_gateway_keys_and_restores_them_without_changing_other_settings() {
+        let original = serde_json::json!({
+            "env": {
+                "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1024000",
+                "ANTHROPIC_AUTH_TOKEN": "example-token",
+                "ANTHROPIC_BASE_URL": "https://gateway.example",
+                "ANTHROPIC_API_KEY": "example-legacy-key"
+            },
+            "permissions": { "allow": ["Read"] },
+            "model": "example-model"
+        });
+        let mut settings = original.clone();
+        change_gateway_settings(&mut settings, false, true);
+        assert!(gateway_keys_are_paused(&settings));
+        assert_eq!(settings["env"]["OFF_ANTHROPIC_AUTH_TOKEN"], "example-token");
+        assert_eq!(
+            settings["env"]["OFF_ANTHROPIC_BASE_URL"],
+            "https://gateway.example"
+        );
+        assert_eq!(
+            settings["env"]["OFF_ANTHROPIC_API_KEY"],
+            "example-legacy-key"
+        );
+        assert_eq!(settings["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "1024000");
+        let serialized = serde_json::to_string_pretty(&settings).unwrap();
+        let mut settings = serde_json::from_str(&serialized).unwrap();
+        change_gateway_settings(&mut settings, false, false);
+        assert_eq!(settings, original);
+    }
+
+    #[test]
+    fn switching_to_another_profile_from_account_login_clears_paused_editor_and_claude_keys() {
+        let mut settings = serde_json::json!({
+            "env": { "OFF_ANTHROPIC_AUTH_TOKEN": "previous", "OFF_ANTHROPIC_BASE_URL": "https://previous.example" },
+            "claudeCode.environmentVariables": [
+                { "name": "ANTHROPIC_AUTH_TOKEN", "value": "previous" },
+                { "name": "KEEP", "value": "unchanged" }
+            ]
+        });
+        change_gateway_settings(&mut settings, true, true);
+        let env = settings["claudeCode.environmentVariables"]
+            .as_array_mut()
+            .unwrap();
+        assert!(!has_env_array_key(env, AUTH_TOKEN_ENV));
+        assert_eq!(
+            get_env_array_value(env, "OFF_ANTHROPIC_AUTH_TOKEN").as_deref(),
+            Some("previous")
+        );
+        apply_auth_to_env_array(env, "current", "https://current.example");
+        assert_eq!(
+            get_env_array_value(env, "KEEP").as_deref(),
+            Some("unchanged")
+        );
+        assert!(!has_env_array_key(env, "OFF_ANTHROPIC_AUTH_TOKEN"));
+        let env = settings["env"].as_object_mut().unwrap();
+        apply_auth_to_env_object(env, "current", "https://current.example");
+        assert_eq!(env.len(), 2);
+        assert_eq!(env[AUTH_TOKEN_ENV], "current");
+        assert_eq!(env[BASE_URL_ENV], "https://current.example");
+    }
+
+    #[test]
+    fn account_login_restores_the_exact_settings_if_profile_state_cannot_be_saved() {
+        let dir =
+            std::env::temp_dir().join(format!("varswitch-claude-login-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let original = "{\n  \"env\": { \"ANTHROPIC_AUTH_TOKEN\": \"test\" }\n}\n";
+        fs::write(&path, original).unwrap();
+        let edit = prepare_gateway_edit(path.clone(), false, true)
+            .unwrap()
+            .unwrap();
+        let result = write_gateway_settings(&[edit], || Err("profile state write failed".into()));
+        assert_eq!(result.unwrap_err(), "profile state write failed");
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn result(success: bool, cancelled: bool) -> SwitchResult {
         SwitchResult {

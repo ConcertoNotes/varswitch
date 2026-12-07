@@ -1767,7 +1767,7 @@ pub fn run() {
                 if let Some(active) = profiles
                     .profiles
                     .iter()
-                    .find(|p| p.is_active && profile_uses_proxy(p))
+                    .find(|p| p.is_active && profile_uses_proxy(p) && !profiles.uses_account_login())
                 {
                     claude_proxy::set_upstream_with_mode(
                         Some(claude_proxy::ProxyUpstream {
@@ -1928,6 +1928,7 @@ pub fn run() {
             claude_desktop_gateway::claude_desktop_gateway_reset_breaker,
             claude_desktop_localization::run_claude_desktop_localization,
             switch_profile,
+            set_claude_account_login,
             get_status,
             get_detected_editors,
             import_current,
