@@ -1260,7 +1260,9 @@ fn switch_gateway_registry(
         for (name, fallback) in values {
             let paused = format!("OFF_{name}");
             if account_login {
-                restore_system_env_var(&paused, &reg_get_env_opt(name))?;
+                if let Some(value) = reg_get_env_opt(name) {
+                    reg_set_env(&paused, &value)?;
+                }
                 reg_delete_env(name)?;
             } else {
                 let value = reg_get_env_opt(name)
@@ -1311,20 +1313,20 @@ fn set_claude_account_login_blocking(
     let claude_settings = read_config_object(&claude_path, false)?;
     let paused_by_varswitch = data.paused_api.is_some();
     let paused_in_settings = gateway_keys_are_paused(&claude_settings);
-    if (account_login && paused_by_varswitch)
-        || (!account_login && !paused_by_varswitch && !paused_in_settings)
-    {
+    if !account_login && !paused_by_varswitch && !paused_in_settings {
         return Ok(());
     }
 
     if account_login {
-        data.paused_api = Some(PausedApi {
-            profile_id: data
-                .profiles
-                .iter()
-                .find(|profile| profile.is_active)
-                .map(|profile| profile.id.clone()),
-        });
+        if data.paused_api.is_none() {
+            data.paused_api = Some(PausedApi {
+                profile_id: data
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.is_active)
+                    .map(|profile| profile.id.clone()),
+            });
+        }
         for profile in &mut data.profiles {
             profile.is_active = false;
         }
@@ -1657,6 +1659,10 @@ pub(crate) fn claude_model_from_settings(settings: &serde_json::Value) -> String
         .to_string()
 }
 
+fn gateway_is_active(location: &LocationStatus) -> bool {
+    !location.api_key.trim().is_empty() || !location.base_url.trim().is_empty()
+}
+
 #[tauri::command]
 pub(crate) fn get_status(app: tauri::AppHandle) -> StatusResult {
     let settings = read_app_settings(&app);
@@ -1673,7 +1679,8 @@ pub(crate) fn get_status(app: tauri::AppHandle) -> StatusResult {
     let mut editors = HashMap::new();
     for editor in detect_installed_editors(&settings) {
         if let Some(status) = (|| -> Option<LocationStatus> {
-            let s = read_json(&resolved_editor_settings_path(editor, &settings)).ok()?;
+            let s =
+                read_config_object(&resolved_editor_settings_path(editor, &settings), true).ok()?;
             let arr = s.get("claudeCode.environmentVariables")?.as_array()?;
             Some(LocationStatus {
                 api_key: read_auth_from_env_array(arr),
@@ -1689,7 +1696,7 @@ pub(crate) fn get_status(app: tauri::AppHandle) -> StatusResult {
     }
 
     let claude_settings = read_json(&claude_settings_path()).ok();
-    let account_login = read_profiles(&app).paused_api.is_some()
+    let account_login_requested = read_profiles(&app).paused_api.is_some()
         || claude_settings
             .as_ref()
             .is_some_and(gateway_keys_are_paused);
@@ -1712,6 +1719,13 @@ pub(crate) fn get_status(app: tauri::AppHandle) -> StatusResult {
             image_skill_installed: false,
         }
     });
+
+    let account_login = account_login_requested
+        && !env_vars.as_ref().is_some_and(gateway_is_active)
+        && !editors.values().any(gateway_is_active)
+        && !claude.as_ref().is_some_and(gateway_is_active);
+    #[cfg(not(target_os = "windows"))]
+    let account_login = account_login && !crate::shell_env::has_published_values(&GATEWAY_ENV_VARS);
 
     StatusResult {
         env_vars,

@@ -218,9 +218,11 @@ fn rewrite_claude_export(
     resume_manual: bool,
 ) -> String {
     let guard = format!("{}{CLAUDE_LOGIN_MARKER}", unset_command(name, syntax));
-    let has_own_export = content
-        .lines()
-        .any(|line| is_export(line, name, syntax) || paused_export(line, name, syntax).is_some());
+    let has_active_export = content.lines().any(|line| is_export(line, name, syntax));
+    let has_own_export = has_active_export
+        || content
+            .lines()
+            .any(|line| paused_export(line, name, syntax).is_some());
     // A manually paused file has no VarSwitch marker. Use its last matching export.
     let manual_line = (resume_manual && !has_own_export)
         .then(|| {
@@ -243,25 +245,29 @@ fn rewrite_claude_export(
         if line.trim() == guard {
             continue;
         }
+        let manual_export =
+            (manual_line == Some(index)).then(|| line.trim_start()[1..].trim_start());
         if account_login {
             if let Some(original) = paused_export(line, name, syntax) {
                 // Retire exports from before a different API profile was selected.
-                if managed_value(original, name, syntax).is_some() {
-                    continue;
+                if has_active_export {
+                    if managed_value(original, name, syntax).is_some() {
+                        continue;
+                    }
+                    output.push_str("# ");
+                    output.push_str(original);
+                } else {
+                    output.push_str(line);
                 }
+            } else if is_export(line, name, syntax) || manual_export.is_some() {
                 output.push_str("# ");
-                output.push_str(original);
-            } else if is_export(line, name, syntax) {
-                output.push_str("# ");
-                output.push_str(line);
+                output.push_str(manual_export.unwrap_or(line));
                 output.push_str(CLAUDE_LOGIN_MARKER);
             } else {
                 output.push_str(line);
             }
         } else {
-            let restored = paused_export(line, name, syntax).or_else(|| {
-                (manual_line == Some(index)).then(|| line.trim_start()[1..].trim_start())
-            });
+            let restored = paused_export(line, name, syntax).or(manual_export);
             output.push_str(restored.unwrap_or(line));
         }
         output.push_str(ending);
@@ -313,7 +319,7 @@ pub(crate) fn get(name: &str) -> Option<String> {
                 if let Some(value) = content
                     .lines()
                     .rev()
-                    .find_map(|line| managed_value(line, name, *syntax))
+                    .find_map(|line| literal_export(line, name, *syntax))
                 {
                     return value;
                 }
@@ -461,6 +467,14 @@ fn published_env(name: &str) -> Result<Option<String>, String> {
 #[cfg(not(target_os = "macos"))]
 fn published_env(_name: &str) -> Result<Option<String>, String> {
     Ok(None)
+}
+
+pub(crate) fn has_published_values(names: &[&str]) -> bool {
+    names.iter().any(|name| {
+        published_env(name).map_or(true, |value| {
+            value.is_some_and(|value| !value.trim().is_empty())
+        })
+    })
 }
 
 fn set_process_env(name: &str, value: Option<&str>) {
@@ -712,6 +726,40 @@ mod tests {
             restored,
             "# export KEY='example'\r\nexport KEEP='ok'\r\nexport KEY='active'\r\n"
         );
+    }
+
+    #[test]
+    fn repairing_account_login_keeps_the_paused_export_for_switching_back() {
+        for original in [
+            "export ANTHROPIC_AUTH_TOKEN='example-token'\n",
+            "export ANTHROPIC_AUTH_TOKEN='example-token' # VarSwitch-managed\n",
+        ] {
+            let paused =
+                rewrite_claude_export(original, "ANTHROPIC_AUTH_TOKEN", Syntax::Posix, true, false);
+            let repaired =
+                rewrite_claude_export(&paused, "ANTHROPIC_AUTH_TOKEN", Syntax::Posix, true, false);
+            assert_eq!(repaired, paused);
+            assert_eq!(
+                rewrite_claude_export(
+                    &repaired,
+                    "ANTHROPIC_AUTH_TOKEN",
+                    Syntax::Posix,
+                    false,
+                    false
+                ),
+                original,
+            );
+
+            let manually_paused = format!("#{original}");
+            let repaired = rewrite_claude_export(
+                &manually_paused,
+                "ANTHROPIC_AUTH_TOKEN",
+                Syntax::Posix,
+                true,
+                true,
+            );
+            assert_eq!(repaired, paused);
+        }
     }
 
     #[test]
