@@ -1,19 +1,19 @@
 {
-  "version": "3.2.13",
-  "notes": "- Claude Code 新增「账号登录」和「切回 API」，一键停用或恢复终端与编辑器中的 API 网关配置。\n- 「立即同步」会遵循当前登录模式，账号登录时不会重新启用 API 网关。",
-  "pub_date": "2026-12-07T07:53:19Z",
+  "version": "3.2.14",
+  "notes": "- 修复 Claude Code 手动停用 API 网关后，系统或编辑器仍残留凭据时账号模式显示不准确的问题。\n- 支持重新执行账号登录切换以清理残留，保留原网关配置，并恢复手动注释的启动配置。",
+  "pub_date": "2026-12-07T10:24:25Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVTNGV3lNUVViNVhXVnFsUVExQlRQQXRQMFJ1MVJHbXJlQXVYZ2RKSjZvdVVLTFk2Q2hQVUNjWEZ1WFRPZVhobnFwV1pnWEllKzZLcEhZS2pWU2ZZOGtpWDBFdGVlQmdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NjI5ODU1CWZpbGU6VmFyU3dpdGNoXzMuMi4xM194NjQtc2V0dXAuZXhlCm11dVlvbExxOWFZUnkwamVybTBMMlJiY2VhVUlKRmdDaXg0ZElKNSt0YlNwbzl1d1BHM2xrZ0FpOGI4S0lJUFEvWlpQZ0J0eHVSSVhiTmFWQ3k3cUR3PT0K",
-      "url": "https://download.varswitch.strova.top/releases/VarSwitch_3.2.13_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVTNGV3lNUVViNWMzOXdwSnl0UXB4aEdtSFZZclRWU2VLSGdmNE0wZFppNUdPUldBYUJmM25sWHFReHk1UEJNM2J6YWR2QWpkS1VBVlgxM1ZMbFhBNElUak9wYm52Y0FJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NjM5MDE0CWZpbGU6VmFyU3dpdGNoXzMuMi4xNF94NjQtc2V0dXAuZXhlCnJhUmdQNEJhQWRhSGQ4dzJ3SGgyRWFqdXllbVgvUWV4OWJzTGo3bkRXL1FadGxMVDBoZmMyOS92b3pFNUdqTHQzbWNMNEw0SEdYbDRNMkFWRVR4NEFnPT0K",
+      "url": "https://download.varswitch.strova.top/releases/VarSwitch_3.2.14_x64-setup.exe"
     },
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVTNGV3lNUVViNWFDV0V6RllaT25KeDJOaTlKcVJROHN5VTZMVVBIS0hWNG5Gd0N4VTBlZEJrZnhBeWtkUC80UUdhUkZCOXd1MFpLT3hpY0k4aVlKMEdGYVJNb1B4WUFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NjI5OTQ1CWZpbGU6VmFyU3dpdGNoLmFwcC50YXIuZ3oKODQrblhWUi9paEd4K0xoTDQzTWRFUzgyRVhXU09tV3ZZTjlteDVxUmNySitJRVcybGUwODRGTitWUm5iL1h2VDVlK2FpN0cySTJUdG1yeFBrOU9yQ0E9PQo=",
-      "url": "https://download.varswitch.strova.top/releases/VarSwitch_3.2.13_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVTNGV3lNUVViNWRJcGZzcnl3TlE2b3JwMDMxV3pMTjdQV1kyVmdIQmc0YVBRKzZCNjAzRkNuZURCT1FCVWU1YjlMTVA4ajRaLy9WWk5ERS9va3h4TFNnbWxTa1YzbEFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NjM4ODE1CWZpbGU6VmFyU3dpdGNoLmFwcC50YXIuZ3oKcnE3NFplR3ZFRDJtZTlZK1I1bTR1V1gvWXpVeHFhcGZGb25ObCs0b243N2xHOXNMRnJJR2NWZmlJVkJRNlQ0c0hVNUNIT1JWTnl1ZzlPRnNtV1B6Qnc9PQo=",
+      "url": "https://download.varswitch.strova.top/releases/VarSwitch_3.2.14_aarch64.app.tar.gz"
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVTNGV3lNUVViNVp3Wi9nVC9SWGFvQS9KeFZhUDYyTnZ3M2FtV3Q5SlExSVlJeWw1cXRuNTZOYy8zMFRVWmgwclJIdUVBZ0Y3MFZkVWxuUkpFdW4vNlZEZ01ROVJQWkFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NjI5NzU1CWZpbGU6VmFyU3dpdGNoLmFwcC50YXIuZ3oKc3ZZSVhRamNqUTMzVFF1WjdYa2J3cTJxK1ZwenF2NXJaMi9oM3V1VVdSaG13L2kvcHVMWjlqVXIxZkhxTGtHTUZGK2dkSEFxL3I3bnJ4R1NhOTFqRGc9PQo=",
-      "url": "https://download.varswitch.strova.top/releases/VarSwitch_3.2.13_x64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVTNGV3lNUVViNVJ6S0tqOEpjMHZFZlFwenRKSmlPWTBuUlBoclRsRnh0cWY2TEU1M1pUelFKNEU5ckhWdWlHdjJvcEJLY2dXc3FYT05ERlFHUGlHTjRybTg4MFhuSXdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NjM4NzQxCWZpbGU6VmFyU3dpdGNoLmFwcC50YXIuZ3oKaXBSUUFxR242MUZTbE5zemlpMGI2REVhQlc3V2RTL1BJQ1VjTm5IMHEyVEVvOFdIVnBOSnFWZVNLME9RZW5CbTNYMGlVcUZZYmJJb2JJVGxpZFN6QkE9PQo=",
+      "url": "https://download.varswitch.strova.top/releases/VarSwitch_3.2.14_x64.app.tar.gz"
     }
   }
 }

@@ -2,6 +2,24 @@
   "_comment": "发布脚本自动写入，随安装包提供；当前版本首次启动时展示一次。",
   "releases": [
     {
+      "version": "3.2.15",
+      "date": "2026-12-11",
+      "items": [
+        {
+          "type": "improve",
+          "text": "点击 Claude Code「账号登录」后，自动切换配置并打开登录终端：macOS 运行 `BROWSER=/usr/bin/true claude auth login`；Windows PowerShell 设置 `$env:BROWSER=\"none\"` 后运行 `claude auth login`。"
+        },
+        {
+          "type": "improve",
+          "text": "登录命令启动后由用户继续操作；Windows 登录终端会清除继承的 API 网关变量，避免旧配置干扰账号登录。"
+        },
+        {
+          "type": "improve",
+          "text": "登录终端启动失败时明确提示错误，并保留已切换的账号模式。"
+        }
+      ]
+    },
+    {
       "version": "3.2.14",
       "date": "2026-12-07",
       "items": [
