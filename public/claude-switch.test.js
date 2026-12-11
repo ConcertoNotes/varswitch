@@ -88,8 +88,42 @@ test('账号登录按钮可以双向切换，并在每次成功后刷新状态',
   await context.handleClaudeLoginMode();
   await context.handleClaudeLoginMode();
   assert.deepEqual(events, [
-    true, 'success', 'claudeAccountLoginReady', 'profiles', 'status', 'label',
+    true, 'success', 'claudeAccountLoginStarted', 'profiles', 'status', 'label',
     false, 'success', 'claudeApiRestored', 'profiles', 'status', 'label',
   ]);
   assert.equal(button.disabled, false);
+});
+
+test('登录终端启动失败时显示错误，并刷新已经切换成功的账号模式', async () => {
+  const source = fs.readFileSync(require.resolve('./app.js'), 'utf8');
+  const start = source.indexOf('async function handleClaudeLoginMode()');
+  const end = source.indexOf('\nasync function handleSwitch(', start);
+  const button = {};
+  const toasts = [];
+  let savedAccountLogin = false;
+  let profilesRefreshed = false;
+  const context = vm.createContext({
+    $: () => button,
+    lastClaudeStatus: { accountLogin: false },
+    isSwitchingProfile: false,
+    setButtonBusy: (node, busy) => { node.disabled = busy; },
+    updateClaudeLoginButton: () => { button.accountLogin = context.lastClaudeStatus.accountLogin; },
+    invoke: async () => {
+      savedAccountLogin = true;
+      throw new Error('已切换为账号登录，但打开登录终端失败');
+    },
+    showToast: (message, type) => toasts.push([message, type]),
+    t: (key) => key,
+    loadProfiles: async () => { profilesRefreshed = true; },
+    loadStatus: async () => { context.lastClaudeStatus = { accountLogin: savedAccountLogin }; },
+  });
+  vm.runInContext(source.slice(start, end), context);
+  await context.handleClaudeLoginMode();
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0][0], /打开登录终端失败/);
+  assert.equal(toasts[0][1], 'error');
+  assert.equal(profilesRefreshed, true);
+  assert.equal(button.accountLogin, true);
+  assert.equal(button.disabled, false);
+  assert.equal(context.isSwitchingProfile, false);
 });

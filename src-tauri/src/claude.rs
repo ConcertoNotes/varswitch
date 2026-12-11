@@ -1395,7 +1395,66 @@ fn set_claude_account_login_blocking(
     broadcast_env_change();
     sync_claude_proxy_failover_pool(&data);
     refresh_tray_menu(app);
+    if account_login {
+        // 配置已提交；终端启动失败时保留账号模式，不恢复 API 凭据。
+        open_claude_account_login_terminal().map_err(|error| {
+            format!("已切换为账号登录，但打开登录终端失败：{error}。请手动打开终端登录。")
+        })?;
+    }
     Ok(())
+}
+
+fn open_claude_account_login_terminal() -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        let mut command = {
+            let mut command = Command::new("osascript");
+            command.args([
+                "-e",
+                "tell application \"Terminal\"\nactivate\ndo script \"BROWSER=/usr/bin/true claude auth login\"\nend tell",
+            ]);
+            command
+        };
+        #[cfg(target_os = "windows")]
+        let mut command = {
+            // 编码后传给 PowerShell，避免 cmd 的引号规则改写登录命令。
+            let script = "$env:BROWSER=\"none\"\r\nclaude auth login";
+            let encoded = base64::engine::general_purpose::STANDARD.encode(
+                script
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>(),
+            );
+            let mut command = Command::new("cmd");
+            command.args([
+                "/D", "/C", "start", "", "powershell.exe", "-NoLogo", "-NoProfile",
+                "-NoExit", "-EncodedCommand", &encoded,
+            ]);
+            // 用户环境已更新，但正在运行的 VarSwitch 可能仍带有旧 API 变量。
+            for name in GATEWAY_ENV_VARS {
+                command.env_remove(name);
+            }
+            command.current_dir(home_dir());
+            command.creation_flags(CREATE_NO_WINDOW);
+            command
+        };
+        // 只等待 osascript / cmd 派发命令；登录在独立的可见终端中继续。
+        let status = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|error| error.to_string())?;
+        if !status.success() {
+            return Err(format!("终端启动器退出：{status}"));
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Err("当前系统暂不支持自动打开登录终端，请运行 claude auth login".into())
+    }
 }
 
 #[tauri::command]

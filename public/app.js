@@ -444,7 +444,8 @@ const I18N = {
     statusClaude: "Claude Settings",
     claudeAccountLogin: "Account login",
     claudeRestoreApi: "Switch back to API",
-    claudeAccountLoginReady: "Open a new terminal and start Claude Code. Use /login if prompted to sign in.",
+    claudeAccountLoginReady: "Use your Claude account. If sign-in is needed, run claude auth login in a terminal.",
+    claudeAccountLoginStarted: "Login terminal opened. Continue signing in to Claude in that terminal.",
     claudeApiRestored: "API mode restored. Open a new terminal to use Claude Code.",
     codexPageTab: "Codex",
     codexStatusTitle: "Codex Status",
@@ -1197,7 +1198,8 @@ const I18N = {
     statusClaude: "Claude 设置",
     claudeAccountLogin: "账号登录",
     claudeRestoreApi: "切回 API",
-    claudeAccountLoginReady: "请新开终端启动 Claude Code，需要登录时输入 /login。",
+    claudeAccountLoginReady: "使用 Claude 账号；需要登录时，请在终端运行 claude auth login。",
+    claudeAccountLoginStarted: "已打开登录终端，请在终端中继续完成 Claude 账号登录。",
     claudeApiRestored: "已切回 API，请新开终端启动 Claude Code。",
     codexPageTab: "Codex",
     codexStatusTitle: "Codex 状态",
@@ -6046,7 +6048,7 @@ async function handleClaudeLoginMode() {
   setButtonBusy(button, true);
   try {
     await invoke("set_claude_account_login", { accountLogin });
-    showToast(t(accountLogin ? "claudeAccountLoginReady" : "claudeApiRestored"), "success");
+    showToast(t(accountLogin ? "claudeAccountLoginStarted" : "claudeApiRestored"), "success");
   } catch (error) {
     showToast(String(error), "error");
   } finally {
