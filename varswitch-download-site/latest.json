@@ -1,19 +1,19 @@
 {
-  "version": "3.2.15",
-  "notes": "- 点击 Claude Code「账号登录」后，自动切换配置并打开登录终端：macOS 运行 `BROWSER=/usr/bin/true claude auth login`；Windows PowerShell 设置 `$env:BROWSER=\"none\"` 后运行 `claude auth login`。\n- 登录命令启动后由用户继续操作；Windows 登录终端会清除继承的 API 网关变量，避免旧配置干扰账号登录。\n- 登录终端启动失败时明确提示错误，并保留已切换的账号模式。",
-  "pub_date": "2026-12-11T07:07:15Z",
+  "version": "3.2.16",
+  "notes": "- 修复 Codex 在「账号登录」与「API 中转」之间切换后，旧对话报 401（中转 Key 被发往 api.openai.com）或反复「正在重新连接」的问题：切换后自动把其他登录方式下的旧对话迁移到当前方式；ChatGPT 桌面版运行中时确认后自动退出、迁移并重新打开（macOS），Windows 提示先退出桌面版。迁移前会备份对话数据库与会话文件首行。\n- 托盘切换 Codex 配置同样会处理旧对话迁移。\n- 切换到 API 中转时同时设置 `openai_base_url`，未迁移的账号登录对话也会发往当前中转，不再 401；切回账号登录时自动清除。\n- 切换中转后自动同步该中转的 Codex 模型目录，补全中转占位的新模型（例如只有 `none` 推理档位的 gpt-6.3-astra），Codex 中可正常选择推理强度；同步失败时回退为 Codex 自行拉取。",
+  "pub_date": "2026-12-12T08:44:17Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVTNGV3lNUVViNVQvZXV5bnZ2SFBmeHQrSE4zR2dFS1RrL1J4VExaZlQ4NW0zTXVVakg4aysxQlBsYUp2NHloRDV5b2RRZ0pNSDM5aWM4U0RFWkJiclVFbGx4U0Z3eUFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTcyNzc0CWZpbGU6VmFyU3dpdGNoXzMuMi4xNV94NjQtc2V0dXAuZXhlCmxrY1lzSW5DdzV3Q0xQT3g0QVVyc0kxa1d4UXN5a2N2dEpNd1IwSW9mS2dOYW4xanJkaDBHd1Ztb1RhbzRzdWN2UUpCWFN2cFdBbXFPUmpIcmhNVERnPT0K",
-      "url": "https://download.varswitch.strova.top/releases/VarSwitch_3.2.15_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVTNGV3lNUVViNVlyM0JHRlNlSFJuUnVaaWVLRUpjNjZ4ZkcyTDVleHhTa3NrWjFkdDZwallRMnZkdWtMcDBTdHRTVGtqRkdRUFlaZjlqNEJSclV5VHZWRmhlUXdwZndnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDY0OTg3CWZpbGU6VmFyU3dpdGNoXzMuMi4xNl94NjQtc2V0dXAuZXhlCnJDNlhEQTIxNUk1cXp0T3lUTDhIbWJPOTBrT2YwTzJ2SFVsTUpTTlRMNHkwcDlTYlNwUmZaWkxkK1hOVFdvOHloZTYwM0JudmJZdkx1VjF6MlRsK0RRPT0K",
+      "url": "https://download.varswitch.strova.top/releases/VarSwitch_3.2.16_x64-setup.exe"
     },
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVTNGV3lNUVViNVhTYWhYRHVaZVk2VjBDc29TMVFCTS9kWWFXSU9kdFR6MmJBbFpNS0hIVU0xM2xJYUlKTU9BazMwcFRaNXhDbTljVlo0QTBBdjl6M3NUOGZxTnAveFFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTcyNzA4CWZpbGU6VmFyU3dpdGNoLmFwcC50YXIuZ3oKMDdTNjJHVHMzN3plQ0phNktSYWZsdFJHSmJLalJZTHRvRXUxbWRnZVZFTTdmY0NMS0xyR3A5YzJDU2dyenNsZVY5V3JGRjJvNkgxbXcwdWNJdlh6RHc9PQo=",
-      "url": "https://download.varswitch.strova.top/releases/VarSwitch_3.2.15_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVTNGV3lNUVViNVM1Zml1enJEM3l0bHNHaFJtRkN2QU1yRzF6N3Zxam42OTMwYmJTNW92Z2pqelduL0M4aVgzam4wMmM1ZmZPbys2bStRZ3lyZHVGTjhKelVCcEdPQkFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDY0OTkzCWZpbGU6VmFyU3dpdGNoLmFwcC50YXIuZ3oKQlhZUjUyOW5IRFNtdjA1Vlk4RVhwTzdKY09CVGRTQWZlY0U0NUdxSkFNOVc5Q0ZrUWFodzFQdW1xNVBySGVtbU81WG5UcWhiS2hVSWNpK0ZLSHpBRFE9PQo=",
+      "url": "https://download.varswitch.strova.top/releases/VarSwitch_3.2.16_aarch64.app.tar.gz"
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVTNGV3lNUVViNWNYVUg0NWVyeHo3TDg3d3NkZDQxUC9OTmdwYStMazluUnhkSm4wdnBlTmwwUng3V04yUGx4Vm1lYjNubjdjNW05aTVIUzRTcW1hQklyTVhEZ1dlZFFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTcyNTQwCWZpbGU6VmFyU3dpdGNoLmFwcC50YXIuZ3oKYU0rekdpL0JTVzhwMlRxTFYrdUoyMERWbkJ3ZEdZWGFPNzlXQzFjTndQZXVHT0pvak54eDBzTzZCS1U4bXBRUndmam9LNXhWRHB2cjFCNThPZ0xuREE9PQo=",
-      "url": "https://download.varswitch.strova.top/releases/VarSwitch_3.2.15_x64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVTNGV3lNUVViNVV3d0JhcnQraDhERDNibm8xOEVqQjBLYnZBTWhvZ2lQTENrNEpuLzQ4aWwxTjByeGJnZ0s4L3lTWDVjQnRzMXRVY2h6bEw1LzUrbFVXVWNqbHpJQ1FVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDY0OTk4CWZpbGU6VmFyU3dpdGNoLmFwcC50YXIuZ3oKMHVQQnRyTU5JYjhqbGl4K2NYRTBTM2xrK1hJSk04dmt1Q2hlZ0ZpWHVzZ1RVQk9FVW9QSFZKaHBBK0xpYThGSE5qemVkcS9NSmdid0VQckxrdEl5RGc9PQo=",
+      "url": "https://download.varswitch.strova.top/releases/VarSwitch_3.2.16_x64.app.tar.gz"
     }
   }
 }
