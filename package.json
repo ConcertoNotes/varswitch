@@ -1,6 +1,6 @@
 {
   "name": "varswitch",
-  "version": "3.2.15",
+  "version": "3.2.16",
   "description": "VarSwitch - Unified API config manager for Claude Code",
   "private": true,
   "scripts": {
