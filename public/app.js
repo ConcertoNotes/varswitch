@@ -7441,8 +7441,10 @@ async function handleCodexAccountLogin() {
   const button = $("codexAccountLoginBtn");
   if (button?.disabled) return;
   setButtonBusy(button, true);
+  let switched = false;
   try {
     await invoke("switch_codex_to_account_login");
+    switched = true;
     await loadCodexProfiles();
     await loadCodexStatus();
     showToast(currentLang === "zh"
@@ -7452,6 +7454,55 @@ async function handleCodexAccountLogin() {
     showToast(String(error), "error");
   } finally {
     setButtonBusy(button, false);
+  }
+  if (switched) await offerCodexThreadMigration();
+}
+
+/**
+ * Codex 桌面版恢复旧对话时沿用创建时的登录方式（model_provider），切换 API / 账号登录后
+ * 旧对话会被发到错误的地址（401 / WebSocket 反复重连）。切换成功后把旧对话迁到当前方式：
+ * 桌面版未运行时静默迁移；运行中时确认后自动退出、迁移、重新打开（macOS）。
+ */
+async function offerCodexThreadMigration() {
+  const zh = currentLang === "zh";
+  let plan;
+  try {
+    plan = await invoke("get_codex_thread_migration_plan");
+  } catch (error) {
+    console.warn("[codex-threads] 读取迁移计划失败", error);
+    return;
+  }
+  if (!plan || !plan.threadCount) return;
+
+  if (plan.desktopRunning) {
+    const sources = Object.entries(plan.fromProviders || {})
+      .map(([provider, count]) => `${provider} × ${count}`)
+      .join(zh ? "、" : ", ");
+    const message = zh
+      ? `有 ${plan.threadCount} 个旧对话属于其他登录方式（${sources}），不迁移的话在当前方式（${plan.targetProvider}）下继续这些对话会报 401 或反复重连。\n\n${plan.canRestartDesktop
+        ? "迁移需要重启 ChatGPT 桌面版，正在运行的任务会被中断。"
+        : "请先完全退出 ChatGPT 桌面版（包括托盘图标），再点击开始迁移。"}`
+      : `${plan.threadCount} older conversation(s) belong to another login method (${sources}). Continuing them under "${plan.targetProvider}" fails until they are migrated.\n\n${plan.canRestartDesktop
+        ? "ChatGPT desktop will restart; running tasks will be interrupted."
+        : "Fully quit ChatGPT desktop (including the tray icon) first, then start the migration."}`;
+    const confirmed = await appConfirm(message, {
+      title: zh ? "迁移旧对话" : "Migrate conversations",
+      confirmText: plan.canRestartDesktop
+        ? (zh ? "迁移并重启桌面版" : "Migrate & restart")
+        : (zh ? "已退出，开始迁移" : "Quit done, migrate"),
+      cancelText: zh ? "暂不迁移" : "Not now",
+    });
+    if (!confirmed) return;
+  }
+
+  try {
+    const result = await invoke("migrate_codex_threads_to_current", { restartDesktop: true });
+    if (!result?.threadsMigrated) return;
+    showToast(zh
+      ? `已将 ${result.threadsMigrated} 个旧对话迁移到当前登录方式${result.desktopRestarted ? "，ChatGPT 桌面版已重新打开" : ""}。`
+      : `Migrated ${result.threadsMigrated} conversation(s) to the current login method${result.desktopRestarted ? "; ChatGPT desktop reopened" : ""}.`, "success");
+  } catch (error) {
+    showToast(String(error), "error");
   }
 }
 
@@ -10439,6 +10490,7 @@ const PROVIDER_CONFIG = {
         : t("confirmDelete", { name: profile.name }),
     openEditModal: (profile) => openCodexModal(profile),
     reload: () => Promise.all([loadCodexProfiles(), loadCodexStatus()]),
+    afterSwitch: () => offerCodexThreadMigration(),
     switchSettleMs: 250,
   },
   grok: {
@@ -10493,9 +10545,11 @@ async function switchProviderProfile(type, id) {
 
   isSwitchingProfile = true;
   showSwitchOverlay(profile.name, type);
+  let switched = false;
   try {
     await waitForNextPaint();
     await invoke(config.switchCommand, { id });
+    switched = true;
     completeSwitchOverlay();
     if (config.switchSettleMs) {
       await new Promise((resolve) => setTimeout(resolve, config.switchSettleMs));
@@ -10508,6 +10562,7 @@ async function switchProviderProfile(type, id) {
     isSwitchingProfile = false;
     await config.reload();
   }
+  if (switched && config.afterSwitch) await config.afterSwitch();
 }
 
 /**
@@ -11930,6 +11985,12 @@ async function bindDeepLinkListener() {
     });
   } catch (error) {
     console.error("bindDeepLinkListener failed", error);
+  }
+  try {
+    // 托盘切换 Codex 后桌面版仍在运行：由这里弹出迁移确认
+    await listen("codex-thread-migration-needed", () => offerCodexThreadMigration());
+  } catch (error) {
+    console.error("bind codex-thread-migration listener failed", error);
   }
 }
 

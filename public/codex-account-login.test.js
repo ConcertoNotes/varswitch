@@ -18,6 +18,7 @@ function loadHandler(invoke) {
     showToast: (message, type) => events.push([type, message]),
     loadCodexProfiles: async () => events.push(["profiles"]),
     loadCodexStatus: async () => events.push(["status"]),
+    offerCodexThreadMigration: async () => events.push(["migration"]),
   });
   vm.runInContext(source.slice(start, end), context);
   return { run: () => context.handleCodexAccountLogin(), button, events };
@@ -51,4 +52,81 @@ test("账号登录进行中忽略重复点击", async () => {
   assert.equal(calls, 1);
   finish();
   await pending;
+});
+
+test("账号登录成功后检查旧对话迁移，失败时不检查", async () => {
+  const ok = loadHandler(async () => {});
+  await ok.run();
+  assert.ok(ok.events.some(([name]) => name === "migration"));
+  const failed = loadHandler(async () => { throw new Error("x"); });
+  await failed.run();
+  assert.equal(failed.events.some(([name]) => name === "migration"), false);
+});
+
+function loadMigration({ plan, confirm = true, migrateResult, migrateError, lang = "zh" }) {
+  const source = fs.readFileSync(require.resolve("./app.js"), "utf8");
+  const start = source.indexOf("async function offerCodexThreadMigration()");
+  assert.notEqual(start, -1, "迁移函数必须存在");
+  const end = source.indexOf("\nasync function ", start + 1);
+  const calls = [];
+  const events = [];
+  const context = vm.createContext({
+    currentLang: lang,
+    console: { warn: () => {} },
+    invoke: async (command, args) => {
+      calls.push([command, args]);
+      if (command === "get_codex_thread_migration_plan") return plan;
+      if (migrateError) throw new Error(migrateError);
+      return migrateResult;
+    },
+    appConfirm: async (message, options) => { events.push(["confirm", message, options]); return confirm; },
+    showToast: (message, type) => events.push([type, message]),
+  });
+  vm.runInContext(source.slice(start, end), context);
+  return { run: () => context.offerCodexThreadMigration(), calls, events };
+}
+
+const PLAN = { targetProvider: "custom", fromProviders: { openai: 13 }, threadCount: 13, desktopRunning: false, canRestartDesktop: true };
+
+test("没有需要迁移的对话时什么也不做", async () => {
+  const m = loadMigration({ plan: null });
+  await m.run();
+  assert.deepEqual(m.calls.map(([c]) => c), ["get_codex_thread_migration_plan"]);
+  assert.equal(m.events.length, 0);
+});
+
+test("桌面版未运行时不打扰用户，直接迁移并提示数量", async () => {
+  const m = loadMigration({ plan: PLAN, migrateResult: { threadsMigrated: 13, desktopRestarted: false } });
+  await m.run();
+  assert.equal(m.calls[1][0], "migrate_codex_threads_to_current");
+  assert.equal(m.calls[1][1].restartDesktop, true);
+  assert.equal(m.events.some(([name]) => name === "confirm"), false);
+  assert.ok(m.events.some(([name, text]) => name === "success" && text.includes("13")));
+});
+
+test("桌面版运行中先确认，说明来源与重启影响；取消则不迁移", async () => {
+  const m = loadMigration({ plan: { ...PLAN, desktopRunning: true }, confirm: false });
+  await m.run();
+  const confirm = m.events.find(([name]) => name === "confirm");
+  assert.ok(confirm[1].includes("openai × 13") && confirm[1].includes("重启"));
+  assert.equal(confirm[2].confirmText, "迁移并重启桌面版");
+  assert.equal(m.calls.length, 1);
+});
+
+test("无法自动重启的平台提示先手动退出", async () => {
+  const m = loadMigration({
+    plan: { ...PLAN, desktopRunning: true, canRestartDesktop: false },
+    migrateResult: { threadsMigrated: 13, desktopRestarted: false },
+  });
+  await m.run();
+  const confirm = m.events.find(([name]) => name === "confirm");
+  assert.ok(confirm[1].includes("完全退出"));
+  assert.equal(confirm[2].confirmText, "已退出，开始迁移");
+  assert.equal(m.calls[1][0], "migrate_codex_threads_to_current");
+});
+
+test("迁移失败显示错误", async () => {
+  const m = loadMigration({ plan: PLAN, migrateError: "ChatGPT 桌面版没有退出" });
+  await m.run();
+  assert.ok(m.events.some(([name, text]) => name === "error" && text.includes("没有退出")));
 });

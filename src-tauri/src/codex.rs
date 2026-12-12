@@ -510,10 +510,13 @@ experimental_bearer_token = "{api_key}"
         } else {
             normalize_codex_wire_api(wire_api)
         };
+        // 新版桌面端的账号绑定对话会强制使用内置 openai provider（无法在 model_providers 中覆盖），
+        // 不改地址时会把中转 key 发到 api.openai.com 导致 401；这里把它也指向当前中转。
         let content = format!(
             r#"model_provider = "{provider}"
 model = "{model}"
 {model_catalog_json}chatgpt_base_url = "{chatgpt_base_url}"
+openai_base_url = "{base_url}"
 
 [model_providers.{provider}]
 name = "{provider}"
@@ -791,6 +794,7 @@ pub(crate) fn split_codex_config_root_and_sections(config_text: &str) -> (String
         "forced_login_method",
         "model_catalog_json",
         "chatgpt_base_url",
+        "openai_base_url",
     ];
     let lines: Vec<&str> = config_text.lines().collect();
     let mut index = 0usize;
@@ -1177,10 +1181,36 @@ pub(crate) fn delete_codex_profile(app: tauri::AppHandle, id: String) -> Result<
 
 #[tauri::command]
 pub(crate) fn switch_codex_profile(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let relay = read_codex_profiles(&app)
+        .profiles
+        .into_iter()
+        .find(|p| p.id == id)
+        .filter(|p| !is_codex_official_account_api_quota(&p.auth_mode))
+        .filter(|p| !uses_deepseek_native_model_catalog(&p.provider_name, &p.base_url));
     complete_codex_profile_switch(
         || switch_codex_profile_config(&app, &id),
-        restart_codex_daemon_after_profile_switch,
+        move || finish_codex_switch_in_background(relay),
     )
+}
+
+/// 切换成功后的后台收尾：先同步中转模型目录（网络请求，不能阻塞 UI 线程），再重启后台。
+fn finish_codex_switch_in_background(relay: Option<CodexProfile>) {
+    let spawned = std::thread::Builder::new()
+        .name("codex-switch-finish".into())
+        .spawn(move || {
+            if let Some(profile) = relay {
+                match apply_relay_model_catalog_at(&codex_config_dir(), &profile.base_url, &profile.api_key) {
+                    Ok(patched) if patched.is_empty() => log_info!("[codex-catalog] 模型目录已同步"),
+                    Ok(patched) => log_info!("[codex-catalog] 模型目录已同步，补全占位模型: {}", patched.join(", ")),
+                    Err(error) => log_warn!("[codex-catalog] 未使用覆盖目录，Codex 将自行拉取: {error}"),
+                }
+            }
+            restart_codex_daemon_after_profile_switch();
+        });
+    if let Err(error) = spawned {
+        log_warn!("[codex-switch] 无法创建后台收尾线程，error_kind={:?}", error.kind());
+        restart_codex_daemon_after_profile_switch();
+    }
 }
 
 fn switch_codex_profile_config(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
@@ -1216,7 +1246,7 @@ fn complete_codex_profile_switch(
     Ok(())
 }
 
-fn restart_codex_daemon_after_profile_switch() {
+pub(crate) fn restart_codex_daemon_after_profile_switch() {
     #[cfg(target_os = "macos")]
     spawn_codex_daemon_restart(|| codex_daemon_restart_command().status());
 }
@@ -1354,7 +1384,16 @@ pub(crate) fn codex_account_login_config(existing: &str) -> Result<String, Strin
             if let Some((raw_key, raw_value)) = line.split_once('=') {
                 if let Some(path) = parse_toml_header_path(&format!("[{}]", raw_key.trim())) {
                     if section.is_empty() && path.len() == 1
-                        && matches!(path[0].as_str(), "model_provider" | "forced_login_method" | "chatgpt_base_url" | "preferred_auth_method")
+                        && matches!(
+                            path[0].as_str(),
+                            "model_provider"
+                                | "forced_login_method"
+                                | "chatgpt_base_url"
+                                | "preferred_auth_method"
+                                // 中转专用：留着会把官方登录的请求导到中转 / 用中转的模型目录
+                                | "openai_base_url"
+                                | "model_catalog_json"
+                        )
                     {
                         skip_multiline_value = multiline_quote.is_some();
                         continue;
@@ -1550,6 +1589,29 @@ trust_level = "trusted"
         assert!(!output.contains("'forced_login_method'"));
         assert!(!output.contains("chatgpt_base_url"));
         assert!(!output.contains("https://api.example.test/v1"));
+    }
+
+    #[test]
+    fn relay_config_routes_builtin_openai_provider_to_relay() {
+        let api = codex_config_toml_content("custom", "gpt-6.3-astra", "https://relay.test/v1", "k", false);
+        assert_eq!(toml_line_value(&api, "openai_base_url"), "https://relay.test/v1");
+        let official = codex_config_toml_content("customer", "gpt-5.5", "https://api.openai.com/v1", "k", true);
+        assert!(!official.contains("openai_base_url"));
+
+        // 切换中转时替换旧地址而不是重复写入
+        let old = codex_config_toml_content("custom", "m", "https://old-relay.test/v1", "k", false);
+        let merged = merge_codex_config_with_preserved_sections(&api, &old);
+        assert_eq!(merged.matches("openai_base_url").count(), 1);
+        assert_eq!(toml_line_value(&merged, "openai_base_url"), "https://relay.test/v1");
+    }
+
+    #[test]
+    fn codex_account_login_drops_relay_only_root_keys() {
+        let existing = "model_provider = \"custom\"\nmodel = \"gpt-6.3-astra\"\nmodel_catalog_json = \"/x/model-catalog-override.json\"\nopenai_base_url = \"https://relay.test/v1\"\n";
+        let output = codex_account_login_config(existing).unwrap();
+        assert!(!output.contains("openai_base_url"));
+        assert!(!output.contains("model_catalog_json"));
+        assert!(output.contains("model = \"gpt-6.3-astra\""));
     }
 
     #[test]

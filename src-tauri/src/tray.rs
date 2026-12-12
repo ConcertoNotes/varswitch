@@ -124,7 +124,12 @@ pub(crate) fn handle_tray_switch(app: &tauri::AppHandle, kind: String, profile_i
             _ => Err(format!("未知的托盘切换类型: {kind}")),
         };
         match result {
-            Ok(()) => log_info!("[tray] 已通过托盘切换 {kind} 配置 {profile_id}"),
+            Ok(()) => {
+                log_info!("[tray] 已通过托盘切换 {kind} 配置 {profile_id}");
+                if kind == "codex" {
+                    handle_codex_threads_after_tray_switch(&app);
+                }
+            }
             Err(e) => log_error!("[tray] 托盘切换 {kind} 配置 {profile_id} 失败: {e}"),
         }
         // 成功与否都刷新一次，让勾选状态回到与磁盘数据一致

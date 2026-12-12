@@ -11,6 +11,8 @@ mod app_settings;
 mod balance;
 mod claude;
 mod codex;
+mod codex_catalog;
+mod codex_threads;
 mod codex_toolbox;
 mod common;
 #[cfg(not(target_os = "windows"))]
@@ -30,6 +32,8 @@ pub(crate) use app_settings::*;
 pub(crate) use balance::*;
 pub(crate) use claude::*;
 pub(crate) use codex::*;
+pub(crate) use codex_catalog::*;
+pub(crate) use codex_threads::*;
 pub(crate) use codex_toolbox::*;
 pub(crate) use common::*;
 pub(crate) use deeplink::*;
@@ -1944,6 +1948,8 @@ pub fn run() {
             delete_codex_profile,
             switch_codex_profile,
             switch_codex_to_account_login,
+            get_codex_thread_migration_plan,
+            migrate_codex_threads_to_current,
             import_codex_current,
             get_codex_status,
             get_grok_profiles,
